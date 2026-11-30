@@ -30,6 +30,7 @@ NexusIQ is a go-to-market intelligence backend. A sales rep opens it in the morn
 ## Contents
 
 - [Why I built this](#why-i-built-this)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [How it works (diagrams)](#how-it-works)
 - [Quick start](#quick-start)
@@ -51,6 +52,26 @@ I built NexusIQ to show the whole GTM-engineering loop in one system: data pipel
 - **Works offline:** Claude is used when `ANTHROPIC_API_KEY` is set. Without it, deterministic fallbacks keep the system and its tests running.
 - **Safe integrations:** HubSpot failures are recorded in a sync log instead of crashing, and webhook updates that clash with newer local edits are flagged as conflicts instead of overwriting data.
 - **Production habits:** background jobs, metrics, Docker, CI and automated tests.
+
+## Screenshots
+
+These are real screenshots of the running API: Swagger UI (`/docs`) calling the endpoints against seeded demo data (Claude is not configured, so AI fields come from the built-in fallbacks).
+
+| API overview (Swagger UI) | Daily account recommendations |
+| --- | --- |
+| ![API overview (Swagger UI)](docs/screenshots/api-overview.webp) | ![Daily account recommendations](docs/screenshots/recommendations.webp) |
+
+| Explainable lead score | AI company research |
+| --- | --- |
+| ![Explainable lead score](docs/screenshots/lead-score.webp) | ![AI company research](docs/screenshots/ai-research.webp) |
+
+| Outreach email and talking points | Duplicate company detection |
+| --- | --- |
+| ![Outreach email and talking points](docs/screenshots/outreach.webp) | ![Duplicate company detection](docs/screenshots/duplicates.webp) |
+
+| Prometheus metrics | |
+| --- | --- |
+| ![Prometheus metrics](docs/screenshots/metrics.webp) | |
 
 ## Features
 
