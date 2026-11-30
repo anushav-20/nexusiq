@@ -1,7 +1,7 @@
 # NexusIQ — Autonomous GTM Intelligence Platform
 
 [![CI](https://github.com/anushav-20/nexusiq/actions/workflows/ci.yml/badge.svg)](https://github.com/anushav-20/nexusiq/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-8%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -141,7 +141,7 @@ curl -F file=@data/sample_companies.csv localhost:8000/ingest/csv
 curl localhost:8000/recommendations/daily
 ```
 
-Interactive API docs are served at `http://localhost:8000/docs`.
+Interactive API docs are served at `http://localhost:8000/docs`. To require a key, start with `API_KEY=mysecret` and send `-H 'X-API-Key: mysecret'`.
 
 ## Scripts
 
@@ -174,7 +174,7 @@ tests                        # Pytest suite
 
 ## Testing
 
-**8 automated tests** run in CI on every push and pull request.
+**11 automated tests** run in CI on every push and pull request.
 
 | Layer | Examples |
 | --- | --- |
@@ -183,6 +183,7 @@ tests                        # Pytest suite
 | **Ingestion** | CSV with contacts, invalid rows counted as failed, email cleaning |
 | **Scoring** | Score bounded 0-100, every rule has a reason |
 | **API** | Daily ranking, offline research/outreach/proposal, HubSpot push, conflict detection, 404s, metrics |
+| **Authentication** | Off by default; 401 for a missing or wrong key; `/health`, `/metrics` and docs stay public |
 
 ```bash
 pytest -q
@@ -195,7 +196,8 @@ Tests run fully offline against in-memory SQLite. External services (Claude, Hub
 - Secrets come from environment variables (`.env.example` lists them); none are committed.
 - SQLAlchemy parameterised queries throughout; request bodies validated by FastAPI/Pydantic.
 - HubSpot failures never crash a request and are stored in `sync_log`.
-- **Not included yet:** API authentication and HubSpot webhook signature verification (see Future improvements).
+- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). It is off by default for local development. In Swagger UI use the **Authorize** button.
+- **Not included yet:** per-user accounts and HubSpot webhook signature verification (see Future improvements).
 
 ## Configuration
 
@@ -204,6 +206,7 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite:///./nexusiq.db` | Database connection |
+| `API_KEY` | _(empty)_ | Empty = no authentication; set to require the `X-API-Key` header |
 | `ANTHROPIC_API_KEY` | _(empty)_ | Empty = heuristic fallbacks; set for Claude |
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` | Model used for research and outreach |
 | `HUBSPOT_TOKEN` | _(empty)_ | HubSpot private-app token |
@@ -218,7 +221,7 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 
 ## Future improvements
 
-1. **Authentication and roles** (JWT or SSO) and per-rep ownership of accounts.
+1. **Per-user authentication and roles** (JWT or SSO) on top of the API key, and per-rep ownership of accounts.
 2. **HubSpot webhook signature verification** and a polling reconciler for missed events.
 3. **pgvector similarity search** to find lookalike accounts (the Postgres image already ships the extension).
 4. **LangGraph research agent** that browses public sources and cites them.

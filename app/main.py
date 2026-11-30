@@ -8,6 +8,7 @@ from starlette.responses import Response
 
 from . import sales_intel
 from .ai.research import research_company
+from .security import require_api_key
 from .db import get_db, init_db
 from .ingestion.pipeline import ingest_csv, ingest_records
 from .models import Company, LeadScore, SyncLog
@@ -26,7 +27,8 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="NexusIQ", description="Autonomous GTM Intelligence Platform", lifespan=lifespan)
+app = FastAPI(title="NexusIQ", description="Autonomous GTM Intelligence Platform", lifespan=lifespan,
+              dependencies=[Depends(require_api_key)])
 
 
 def _company(db: Session, cid: int) -> Company:
