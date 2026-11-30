@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+import json
+
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,7 +17,9 @@ from .models import Company, LeadScore, SyncLog
 from .prioritization import daily_recommendations
 from .processing.dedupe import find_duplicates
 from .scoring.engine import explain, score_company
-from .sync.hubspot import HubSpotClient, handle_webhook, push_company
+from . import quality, search
+from .config import settings
+from .sync.hubspot import HubSpotClient, handle_webhook, pull_companies, push_company, verify_signature
 
 INGESTED = Counter("nexusiq_records_ingested_total", "Company records ingested", ["source"])
 SCORED = Counter("nexusiq_scores_computed_total", "Lead scores computed")
@@ -129,8 +133,48 @@ def sync(cid: int, db: Session = Depends(get_db), hs: HubSpotClient = Depends(ge
 
 
 @app.post("/webhooks/hubspot")
-def hubspot_webhook(events: list[dict], db: Session = Depends(get_db)):
+async def hubspot_webhook(request: Request, db: Session = Depends(get_db)):
+    body = await request.body()
+    if settings.hubspot_webhook_secret:
+        base = (settings.public_base_url or str(request.base_url)).rstrip("/")
+        uri = base + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        if not verify_signature(settings.hubspot_webhook_secret, request.method, uri, body,
+                                request.headers.get("X-HubSpot-Request-Timestamp", ""),
+                                request.headers.get("X-HubSpot-Signature-v3", "")):
+            raise HTTPException(401, "invalid webhook signature")
+    try:
+        events = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "body must be JSON")
+    if not isinstance(events, list):
+        raise HTTPException(400, "expected a JSON array of events")
     return [{"status": handle_webhook(db, e).status} for e in events]
+
+
+@app.post("/integrations/hubspot/pull")
+def hubspot_pull(db: Session = Depends(get_db), hs: HubSpotClient = Depends(get_hubspot)):
+    return pull_companies(db, hs)
+
+
+@app.get("/quality/report")
+def quality_report(db: Session = Depends(get_db)):
+    return quality.report(db)
+
+
+@app.post("/embeddings/refresh")
+def refresh(db: Session = Depends(get_db)):
+    return {"embedded": search.refresh_embeddings(db, only_missing=False)}
+
+
+@app.get("/companies/{cid}/lookalikes")
+def lookalikes(cid: int, limit: int = 5, db: Session = Depends(get_db)):
+    return search.lookalikes(db, _company(db, cid), limit)
+
+
+@app.get("/search")
+def semantic_search(q: str, limit: int = 5, db: Session = Depends(get_db)):
+    search.refresh_embeddings(db)
+    return search.search_text(db, q, limit)
 
 
 @app.get("/sync/history")

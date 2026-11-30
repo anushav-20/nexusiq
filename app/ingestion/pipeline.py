@@ -51,6 +51,8 @@ def upsert_company(db: Session, rec: dict, source: str) -> tuple[Company, bool]:
     for f in _FIELDS:
         if d.get(f) is not None and (getattr(company, f) is None or created):
             setattr(company, f, d[f])
+    if rec.get("hubspot_id") and not company.hubspot_id:
+        company.hubspot_id = str(rec["hubspot_id"])
     company.sources = sorted(set(company.sources or []) | {source})
     db.flush()
     existing = {c.email for c in company.contacts if c.email}
@@ -74,9 +76,11 @@ def is_decision_maker(title: str | None) -> bool:
 
 
 def ingest_records(db: Session, records: list[dict], source: str) -> dict:
-    created = updated = failed = 0
+    created = updated = failed = invalid_emails = 0
     errors = []
     for r in records:
+        raw = [r.get("contact_email")] + [c.get("email") for c in (r.get("contacts") or [])]
+        invalid_emails += sum(1 for e in raw if e and not normalize_email(e))
         try:
             _, was_new = upsert_company(db, r, source)
             created += was_new
@@ -85,7 +89,7 @@ def ingest_records(db: Session, records: list[dict], source: str) -> dict:
             failed += 1
             errors.append(str(e))
     db.commit()
-    return {"created": created, "updated": updated, "failed": failed, "errors": errors[:10]}
+    return {"created": created, "updated": updated, "failed": failed, "invalid_emails": invalid_emails, "errors": errors[:10]}
 
 
 def ingest_csv(db: Session, content: bytes, source: str = "csv") -> dict:

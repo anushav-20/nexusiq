@@ -4,6 +4,7 @@ from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
+from .vectortype import EmbeddingType
 
 
 def utcnow():
@@ -25,6 +26,7 @@ class Company(Base):
     open_roles: Mapped[int | None] = mapped_column(Integer, nullable=True)
     engagement_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding: Mapped[list | None] = mapped_column(EmbeddingType, nullable=True)
     sources: Mapped[list] = mapped_column(JSON, default=list)
     hubspot_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -16,3 +16,20 @@
 
 **Decision:** FastAPI routes stay thin; logic takes a `Session` and returns plain data.
 **Why:** it can be unit-tested directly and reused from Celery tasks, flows and scripts.
+
+## ADR 4: pgvector in PostgreSQL, portable fallback elsewhere
+
+**Decision:** one `EmbeddingType` column that is `vector(64)` on PostgreSQL and a JSON list on SQLite; `search.nearest` runs the `<=>` cosine query in SQL on PostgreSQL and ranks in Python otherwise.
+**Why:** the real vector index and operator run where production runs, while tests and local use need no extension.
+**Trade-off:** the Python path is only a functional equivalent. The PostgreSQL path is covered by the CI `postgres` job.
+
+## ADR 5: Deterministic feature-hashing embeddings
+
+**Decision:** `embed_text` hashes tokens and bigrams into 64 dimensions.
+**Why:** no model download or network call, reproducible tests, and the same storage and query code works with a learned model later (change `embed_text` and `DIM`).
+**Trade-off:** similarity reflects shared words and size or funding buckets, not meaning.
+
+## ADR 6: Validate model output with Pydantic
+
+**Decision:** Claude's JSON must validate against `CompanyResearch` or it is discarded for the heuristic.
+**Why:** model output is untrusted input; nothing unvalidated reaches the database.

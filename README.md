@@ -1,7 +1,7 @@
 # NexusIQ — Autonomous GTM Intelligence Platform
 
 [![CI](https://github.com/anushav-20/nexusiq/actions/workflows/ci.yml/badge.svg)](https://github.com/anushav-20/nexusiq/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-30%20total-brightgreen)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -16,14 +16,14 @@ NexusIQ is a go-to-market intelligence backend. A sales rep opens it in the morn
 3. **Account intelligence:** Claude-powered company research, explainable lead scoring and daily account recommendations.
 4. **CRM sync:** HubSpot push, incoming webhooks, conflict detection and a synchronisation history.
 
-> **Stack:** Python 3.12 · FastAPI · SQLAlchemy 2 · PostgreSQL (+ pgvector image) · Pandas · RapidFuzz · Celery + Redis · Prefect · Claude API · HubSpot API · Prometheus + Grafana · Docker · Pytest · GitHub Actions
+> **Stack:** Python 3.12 · FastAPI · Pydantic · SQLAlchemy 2 · PostgreSQL + pgvector · Pandas · RapidFuzz · Prefect · Celery + Redis · Claude API · HubSpot API · Prometheus + Grafana · Docker · Pytest · GitHub Actions
 
 **Two ways to run it:**
 
 | Mode | What runs | Use it for |
 | --- | --- | --- |
 | **Offline mode** (default) | SQLite, deterministic heuristics instead of Claude, fake HubSpot in tests | Reviewers: clone, `pytest`, run the API, no keys needed |
-| **Live mode** | Postgres, Redis, Celery worker, Claude and HubSpot via env vars | The real architecture: `docker compose up` |
+| **Live mode** | PostgreSQL + pgvector, Redis, Celery or Prefect, Claude and HubSpot via env vars | The real architecture: `docker compose up` |
 
 ---
 
@@ -34,9 +34,11 @@ NexusIQ is a go-to-market intelligence backend. A sales rep opens it in the morn
 - [Features](#features)
 - [How it works (diagrams)](#how-it-works)
 - [Quick start](#quick-start)
+- [API reference](#api-reference)
 - [Scripts](#scripts)
 - [Project structure](#project-structure)
 - [Testing](#testing)
+- [Verification status](#verification-status)
 - [Security](#security)
 - [Configuration](#configuration)
 - [Deployment](#deployment)
@@ -77,13 +79,16 @@ These are real screenshots of the running API: Swagger UI (`/docs`) calling the 
 
 | Area | What it does |
 | --- | --- |
-| **Multi-source ingestion** | CSV (`/ingest/csv`), JSON records (`/ingest/records`), HubSpot push/pull, Prefect flow (`app/flows.py`) |
-| **Cleaning and matching** | Name, domain, email and number normalisation; duplicate detection by domain, exact name and fuzzy name; conflicting domains block a merge |
-| **Enrichment** | Fields missing in one source are filled from another; sources are tracked per company |
-| **AI research** | Summary, opportunities and decision makers via Claude, with a heuristic fallback (`app/ai/research.py`) |
-| **Lead scoring** | Configurable weights for size, industry, funding recency, hiring and engagement; per-rule reasons; stored score history |
+| **Multi-source ingestion** | CSV (`/ingest/csv`), JSON records (`/ingest/records`), paginated HubSpot pull with retry and 429 handling (`/integrations/hubspot/pull`), HubSpot webhooks |
+| **Cleaning and matching** | Name, domain, email and number normalisation; duplicates found by domain, exact name and fuzzy name; two different domains never merge |
+| **Enrichment** | Fields missing in one source are filled from another; every record keeps its list of sources |
+| **Data-quality metrics** | `/quality/report`: completeness per company, field fill rates, decision-maker coverage, companies without contacts, duplicate candidates; invalid emails are counted at ingest |
+| **AI research (Claude)** | `app/ai/research.py` calls Claude and **validates the answer with a Pydantic model** (`CompanyResearch`). Invalid output is discarded and the heuristic is used (`ai_error` explains why) |
+| **Semantic search (pgvector)** | Companies have a `vector(64)` column on PostgreSQL. `/companies/{id}/lookalikes` and `/search?q=` rank by cosine distance with the pgvector `<=>` operator inside the database. Embeddings are deterministic feature hashes, not a learned model (swap `embed_text` for a hosted model) |
+| **Lead scoring** | Configurable weights for size, industry, funding recency, hiring and engagement, with a reason for every rule and a stored score history |
 | **Prioritisation** | `/recommendations/daily`: ranked accounts, score change since the last run, top driver, best contact |
-| **CRM sync** | HubSpot upsert, webhook receiver, conflict detection, `/sync/history` |
+| **HubSpot sync** | Upsert with retry and backoff, webhook receiver with **v3 signature verification**, conflict detection against newer local edits, `/sync/history` |
+| **Workflows** | Prefect flow `nexusiq-daily` (ingest → embed → recommend) with task retries and a cron deployment (`python -m app.flows --serve`, default 07:00 daily); Celery beat task |
 | **Sales intelligence** | Outreach email, talking points and a proposal outline per account |
 
 ## How it works
@@ -96,16 +101,18 @@ This section explains the system with diagrams. GitHub renders them automaticall
 flowchart LR
     S1([CSV]) --> I
     S2([JSON / API]) --> I
-    S3([HubSpot]) --> I
+    S3([HubSpot pull + webhooks]) --> I
+    PF[[Prefect flow<br/>retries + cron]] --> I
     I[Ingestion pipeline] --> N[Normalise<br/>+ dedupe + enrich]
-    N --> DB[(PostgreSQL)]
-    DB --> R[Claude research]
+    N --> DB[(PostgreSQL<br/>+ pgvector)]
+    DB --> Q[Data-quality metrics]
+    DB --> R[Claude research<br/>Pydantic-validated]
     DB --> SC[Scoring engine]
+    DB --> V[Semantic search<br/>lookalike accounts]
     R --> P[Prioritisation]
     SC --> P
-    P --> API[REST API<br/>daily recommendations]
-    DB <--> H[HubSpot sync<br/>+ webhooks]
-    P --> OUT[Outreach + proposal<br/>suggestions]
+    P --> API[REST API]
+    DB <--> H[HubSpot push<br/>+ signed webhooks]
 ```
 
 Data from every source goes through one ingestion pipeline. Records are cleaned, matched against existing companies and merged. The scoring engine and Claude research read the merged data, and prioritisation turns the scores into a daily list.
@@ -143,61 +150,118 @@ curl localhost:8000/recommendations/daily
 
 Interactive API docs are served at `http://localhost:8000/docs`. To require a key, start with `API_KEY=mysecret` and send `-H 'X-API-Key: mysecret'`.
 
+## API reference
+
+Interactive docs: `/docs` (Swagger UI) and `/openapi.json`. Send `X-API-Key` when `API_KEY` is set.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| GET | `/health`, `/metrics` | Liveness and Prometheus metrics (public) |
+| POST | `/ingest/csv` | Upload a CSV (multipart `file`) |
+| POST | `/ingest/records` | Ingest JSON company records |
+| POST | `/integrations/hubspot/pull` | Pull companies from HubSpot (needs `HUBSPOT_TOKEN`) |
+| GET | `/companies`, `/companies/{id}`, `/companies/duplicates` | List, read, duplicate candidates |
+| POST | `/companies/{id}/research` | Claude research (validated), heuristic fallback |
+| POST | `/companies/{id}/score` | Compute an explainable score |
+| GET | `/companies/{id}/score/history` | Score history |
+| GET | `/recommendations/daily` | Ranked accounts with reasons and best contact |
+| GET | `/companies/{id}/lookalikes`, `/search?q=` | pgvector similarity search |
+| POST | `/embeddings/refresh` | Recompute all embeddings |
+| GET | `/quality/report` | Data-quality metrics |
+| GET | `/companies/{id}/outreach`, `/companies/{id}/proposal` | Outreach and proposal drafts |
+| POST | `/companies/{id}/sync` | Push a company to HubSpot |
+| POST | `/webhooks/hubspot` | Receive HubSpot property changes (signed) |
+| GET | `/sync/history` | Sync log including conflicts |
+
+```bash
+# ingest, then ask who to call today
+curl -F file=@data/sample_companies.csv localhost:8000/ingest/csv
+curl localhost:8000/recommendations/daily
+
+# semantic search and lookalikes
+curl 'localhost:8000/search?q=fintech+payments+uk&limit=3'
+curl localhost:8000/companies/1/lookalikes
+
+# with authentication enabled (API_KEY=mysecret)
+curl -H 'X-API-Key: mysecret' localhost:8000/quality/report
+```
+
 ## Scripts
 
 | Command | Description |
 | --- | --- |
-| `pytest -q` | Run all tests |
+| `pytest -q` | Run all tests (Postgres tests skip unless `TEST_POSTGRES_URL` is set) |
 | `uvicorn app.main:app --reload` | Start the API (SQLite by default) |
-| `python -m app.flows` | Run the Prefect ingest → recommend flow |
-| `celery -A app.tasks.celery worker` | Start the background worker |
-| `docker compose up --build` | API, worker, Postgres, Redis, Prometheus, Grafana |
+| `python -m app.flows` | Run the Prefect flow once |
+| `python -m app.flows --serve` | Serve the flow on its cron schedule |
+| `celery -A app.tasks.celery worker --beat` | Background worker with the beat schedule |
+| `docker compose up --build` | API, worker, Postgres + pgvector, Redis, Prometheus, Grafana |
 
 ## Project structure
 
 ```text
-app/main.py                  # FastAPI routes and Prometheus metrics
-app/models.py                # SQLAlchemy models
-app/ingestion/pipeline.py    # CSV and record ingestion, upsert and merge
-app/processing/normalize.py  # Name, domain, email and number normalisation
-app/processing/dedupe.py     # Duplicate detection
-app/ai/research.py           # Claude research with fallback
-app/scoring/engine.py        # Configurable, explainable scoring
-app/prioritization.py        # Daily recommendations
-app/sync/hubspot.py          # HubSpot client, push and webhook handler
-app/sales_intel.py           # Outreach and proposal generation
-app/flows.py                 # Prefect flow
-app/tasks.py                 # Celery tasks
-data/sample_companies.csv    # Demo dataset
-tests                        # Pytest suite
+app/main.py                # FastAPI routes and Prometheus metrics
+app/models.py              # SQLAlchemy models (companies with a vector column)
+app/vectortype.py          # `vector(64)` on PostgreSQL, JSON elsewhere
+app/embeddings.py          # Deterministic embeddings and cosine similarity
+app/search.py              # pgvector search (SQL `<=>`) with a Python fallback
+app/ingestion/pipeline.py  # CSV and record ingestion, upsert and merge
+app/processing/            # Normalisation and duplicate detection
+app/quality.py             # Data-quality metrics
+app/ai/                    # Claude wrapper, Pydantic output schema, research
+app/scoring/engine.py      # Configurable, explainable scoring
+app/prioritization.py      # Daily recommendations
+app/sync/hubspot.py        # HubSpot client, pull, push, retries, signature check, webhook handler
+app/resilience.py          # Retry with exponential backoff
+app/flows.py               # Prefect flow, retries and cron deployment
+app/tasks.py               # Celery tasks
+app/security.py            # API-key authentication
+tests                      # Pytest suite (Postgres tests in `tests/test_postgres.py`)
 ```
 
 ## Testing
 
-**11 automated tests** run in CI on every push and pull request.
+**30 automated tests**: 28 run in the main CI job, 2 needs PostgreSQL, each in its own CI job.
 
-| Layer | Examples |
+| Layer | What is checked |
 | --- | --- |
-| **Normalisation** | Company names, domains, money values (`$20M`) |
-| **Matching** | Domain match, fuzzy name match, different domains stay separate, enrichment across sources |
-| **Ingestion** | CSV with contacts, invalid rows counted as failed, email cleaning |
-| **Scoring** | Score bounded 0-100, every rule has a reason |
-| **API** | Daily ranking, offline research/outreach/proposal, HubSpot push, conflict detection, 404s, metrics |
-| **Authentication** | Off by default; 401 for a missing or wrong key; `/health`, `/metrics` and docs stay public |
+| **Normalisation and matching** | Names, domains, money values; domain and fuzzy matching; enrichment across sources |
+| **Ingestion** | CSV with contacts, invalid rows, invalid email counting |
+| **Data quality** | Completeness, fill rates, decision-maker coverage, least complete companies |
+| **Semantic search** | Embeddings are deterministic and normalised; lookalikes rank the same segment first; endpoints |
+| **Claude path** (fake client) | Valid JSON accepted; empty summary, wrong types and non-JSON all rejected and replaced by the fallback |
+| **HubSpot** (mock HTTP transport) | Pagination, `Authorization` header, retry on 429 then success, no retry on 400, v3 signature accepted / tampered / expired, webhook needs a valid signature |
+| **Workflows** (real Prefect test harness) | Flow runs end to end, ingest task retries then recovers, cron is `0 7 * * *`, Celery task runs against the database |
+| **Scoring and API** | Bounded explainable scores, daily ranking, outreach, conflicts |
+| **Authentication** | Off by default; 401 for a missing or wrong key; public paths stay public |
+| **PostgreSQL + pgvector** (CI job) | The column is a real `vector(64)`, `<=>` ranks lookalikes in the database |
 
 ```bash
 pytest -q
 ```
 
-Tests run fully offline against in-memory SQLite. External services (Claude, HubSpot, Slack) are replaced by fakes or by the built-in fallbacks.
+Tests run offline against in-memory SQLite. Claude is replaced by a fake client and HubSpot, Slack and Gmail by mock HTTP transports; nothing in the suite calls a real external service.
+
+## Verification status
+
+What has been proven, and how. Anything marked "never run" works against fakes only.
+
+| Area | Status |
+| --- | --- |
+| Ingestion, dedupe, scoring, quality, API | Tests pass locally and in CI |
+| Prefect retries and schedule | Tested locally with Prefect's test harness; the deployment has not been served against a Prefect server |
+| pgvector on PostgreSQL | Tested in the CI `postgres` job against the `pgvector/pgvector` image; the generated DDL was also checked against the PostgreSQL dialect locally |
+| Claude API | Request wiring and output validation tested with a fake client; never called with a real API key |
+| HubSpot | Requests, pagination, retries and signatures tested with a mock HTTP transport; never run against a real HubSpot account |
 
 ## Security
 
 - Secrets come from environment variables (`.env.example` lists them); none are committed.
-- SQLAlchemy parameterised queries throughout; request bodies validated by FastAPI/Pydantic.
+- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). Off by default. Use **Authorize** in Swagger UI.
+- **HubSpot webhook signatures:** when `HUBSPOT_WEBHOOK_SECRET` is set, `/webhooks/hubspot` verifies the v3 signature (HMAC-SHA256, 5-minute replay window) and then does not need the API key. Set `PUBLIC_BASE_URL` when running behind a proxy.
+- SQLAlchemy parameterised queries; request bodies validated by FastAPI and Pydantic; AI output validated before it is stored.
 - HubSpot failures never crash a request and are stored in `sync_log`.
-- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). It is off by default for local development. In Swagger UI use the **Authorize** button.
-- **Not included yet:** per-user accounts and HubSpot webhook signature verification (see Future improvements).
+- **Not included yet:** per-user accounts and roles.
 
 ## Configuration
 
@@ -205,11 +269,14 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | `sqlite:///./nexusiq.db` | Database connection |
-| `API_KEY` | _(empty)_ | Empty = no authentication; set to require the `X-API-Key` header |
+| `DATABASE_URL` | `sqlite:///./nexusiq.db` | Database. Use PostgreSQL for pgvector in the database |
+| `API_KEY` | _(empty)_ | Empty = no authentication |
 | `ANTHROPIC_API_KEY` | _(empty)_ | Empty = heuristic fallbacks; set for Claude |
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` | Model used for research and outreach |
 | `HUBSPOT_TOKEN` | _(empty)_ | HubSpot private-app token |
+| `HUBSPOT_WEBHOOK_SECRET` | _(empty)_ | Enables webhook signature verification |
+| `PUBLIC_BASE_URL` | _(empty)_ | Public URL used to verify signatures behind a proxy |
+| `NEXUSIQ_CRON` | `0 7 * * *` | Schedule for `python -m app.flows --serve` |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
 
 ## Deployment
@@ -221,13 +288,12 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 
 ## Future improvements
 
-1. **Per-user authentication and roles** (JWT or SSO) on top of the API key, and per-rep ownership of accounts.
-2. **HubSpot webhook signature verification** and a polling reconciler for missed events.
-3. **pgvector similarity search** to find lookalike accounts (the Postgres image already ships the extension).
-4. **LangGraph research agent** that browses public sources and cites them.
-5. **Slack digest** of the daily recommendations.
-6. **Alembic migrations** instead of `create_all`.
-7. **Learned scoring weights** fitted from won/lost deals.
+1. **Per-user authentication and roles** (JWT or SSO) and per-rep ownership of accounts.
+2. **Learned embeddings** from a hosted embedding model instead of feature hashing, with an HNSW index on the vector column.
+3. **LangGraph research agent** that browses public sources and cites them.
+4. **Slack digest** of the daily recommendations.
+5. **Alembic migrations** instead of `create_all`.
+6. **Learned scoring weights** fitted from won and lost deals.
 
 ## Further documentation
 

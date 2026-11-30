@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -23,4 +23,8 @@ def get_db():
 def init_db(bind=None):
     from . import models  # noqa: F401
 
-    Base.metadata.create_all(bind or engine)
+    eng = bind or engine
+    if eng.dialect.name == "postgresql":  # pgvector must exist before the vector column is created
+        with eng.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    Base.metadata.create_all(eng)

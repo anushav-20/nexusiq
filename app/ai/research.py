@@ -1,7 +1,10 @@
 from sqlalchemy.orm import Session
 
+from pydantic import ValidationError
+
 from ..models import Company
 from .claude import ask_json
+from .schemas import CompanyResearch
 
 
 def _facts(c: Company) -> dict:
@@ -38,12 +41,16 @@ def research_company(db: Session, c: Company) -> dict:
         "summary (string), opportunities (list of strings), decision_makers (list of names).",
         str(_facts(c)),
     )
-    if result and "summary" in result:
-        result.setdefault("opportunities", [])
-        result.setdefault("decision_makers", [])
-        result["source"] = "claude"
-    else:
+    ai_error = None
+    if result is not None:
+        try:
+            result = {**CompanyResearch.model_validate(result).model_dump(), "source": "claude"}
+        except ValidationError as e:  # never trust unvalidated model output
+            ai_error, result = f"{e.error_count()} validation error(s)", None
+    if result is None:
         result = _heuristic(c)
+        if ai_error:
+            result["ai_error"] = ai_error
     c.summary = result["summary"]
     db.commit()
     return result

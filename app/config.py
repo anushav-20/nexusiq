@@ -9,6 +9,7 @@ class Settings:
     hubspot_token: str | None = os.getenv("HUBSPOT_TOKEN")
     hubspot_webhook_secret: str = os.getenv("HUBSPOT_WEBHOOK_SECRET", "")
     slack_webhook_url: str | None = os.getenv("SLACK_WEBHOOK_URL")
+    public_base_url: str | None = os.getenv("PUBLIC_BASE_URL") or None  # used to verify HubSpot signatures behind a proxy
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 

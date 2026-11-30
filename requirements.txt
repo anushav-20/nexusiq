@@ -11,3 +11,5 @@ redis>=5.0
 prometheus-client>=0.20
 python-multipart>=0.0.9
 rapidfuzz>=3.6
+prefect>=3.0
+pgvector>=0.3
