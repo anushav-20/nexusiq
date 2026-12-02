@@ -219,6 +219,28 @@ app/security.py            # API-key authentication
 tests                      # Pytest suite (Postgres tests in `tests/test_postgres.py`)
 ```
 
+## Architecture
+
+- `app/main.py`: FastAPI routes and Prometheus metrics
+- `app/models.py`: SQLAlchemy models (companies with a vector column)
+- `app/vectortype.py`: `vector(64)` on PostgreSQL, JSON elsewhere
+- `app/embeddings.py`: Deterministic embeddings and cosine similarity
+- `app/search.py`: pgvector search (SQL `<=>`) with a Python fallback
+- `app/ingestion/pipeline.py`: CSV and record ingestion, upsert and merge
+- `app/processing/`: Normalisation and duplicate detection
+- `app/quality.py`: Data-quality metrics
+- `app/ai/`: Claude wrapper, Pydantic output schema, research
+- `app/scoring/engine.py`: Configurable, explainable scoring
+- `app/prioritization.py`: Daily recommendations
+- `app/sync/hubspot.py`: HubSpot client, pull, push, retries, signature check, webhook handler
+- `app/resilience.py`: Retry with exponential backoff
+- `app/flows.py`: Prefect flow, retries and cron deployment
+- `app/tasks.py`: Celery tasks
+- `app/security.py`: API-key authentication
+- `tests`: Pytest suite (Postgres tests in `tests/test_postgres.py`)
+
+More detail, including the reasoning behind the main choices, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
 ## Testing
 
 **30 automated tests**: 28 run in the main CI job, 2 needs PostgreSQL, each in its own CI job.
@@ -285,6 +307,12 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 - **AWS:** the same image runs on ECS Fargate or App Runner. Use RDS PostgreSQL for `DATABASE_URL` and ElastiCache Redis for `REDIS_URL`, and run the worker as a second service from the same image.
 - **Monitoring:** Prometheus scrapes `/metrics` (see `monitoring/prometheus.yml`); add it as a Grafana data source.
 - **CI:** `.github/workflows/ci.yml` runs the tests and builds the Docker image.
+
+## Extending the project
+
+- **New scoring rule:** add it to the configurable engine in `app/scoring/engine.py`.
+- **New data source:** extend `app/ingestion/pipeline.py` (CSV and record ingestion already share it).
+- **New CRM or sync target:** add a client beside `app/sync/hubspot.py`, reusing the retry helper in `app/resilience.py`.
 
 ## Future improvements
 
